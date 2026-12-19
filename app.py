@@ -1,162 +1,171 @@
-import duckdb
+import json
+import os
 import pandas as pd
+import requests
 import streamlit as st
+from google import genai
+from google.genai import types
 
 st.set_page_config(
-    page_title="Silent Join Explosion Simulator",
-    page_icon="💥",
+    page_title="Universal Pipeline & Alert Agent",
+    page_icon="🛰️",
     layout="wide",
 )
 
-st.title("Silent Join Explosion Simulator")
-st.caption("Pre-flight SQL dry-runner: detect fan-out risk, duplicate keys, and wasted compute before running heavy joins.")
+st.title("Universal Pipeline, Log & Alert Agent")
+st.caption("Connect GitHub Actions, structured pipeline logs, and webhooks in one place. Powered by Gemini.")
 
-SAMPLE_LEFT = """order_id,customer_id,order_amount
-101,C001,120.00
-102,C002,85.50
-103,C003,210.00
-104,C001,45.00
-105,C004,300.00
-"""
+LOG_FILE = "logs/pipeline_events.jsonl"
 
-SAMPLE_RIGHT = """customer_id,region,segment
-C001,EMEA,Enterprise
-C001,NA,Enterprise
-C002,EMEA,SMB
-C003,APAC,Mid-Market
-C003,APAC,Mid-Market
-C003,EMEA,Mid-Market
-C004,NA,SMB
-"""
+# --- Sidebar: Universal Connectors ---
+with st.sidebar:
+    st.header("1. AI & Repo Connectors")
+    gemini_key = st.text_input(
+        "Gemini API Key",
+        value=st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
+        type="password",
+    )
+    repo = st.text_input("GitHub Repo (owner/repo)", value="diponkarsinha/join-explosion-simulator")
+    gh_token = st.text_input(
+        "GitHub Token (optional)",
+        value=st.secrets.get("GITHUB_TOKEN", os.getenv("GITHUB_TOKEN", "")),
+        type="password",
+    )
 
-mode = st.radio(
-    "Choose Mode",
-    ["Mode A: Key Profile Simulator (No Data Upload)", "Mode B: Sample CSV Dry-Run (DuckDB)"],
-    horizontal=True,
-)
+    st.header("2. Alert Webhook (Optional)")
+    webhook_url = st.text_input(
+        "Discord / Slack Webhook URL",
+        value=st.secrets.get("ALERT_WEBHOOK_URL", os.getenv("ALERT_WEBHOOK_URL", "")),
+        type="password",
+    )
 
-if mode.startswith("Mode A"):
-    col_l, col_r = st.columns(2)
-    with col_l:
-        st.subheader("Left Table Profile")
-        left_rows = st.number_input("Total Rows (Left)", min_value=1, value=1_000_000, step=100_000)
-        left_distinct = st.number_input("Distinct Join Keys (Left)", min_value=1, value=950_000, step=50_000)
-        left_nulls_pct = st.slider("NULL Key % (Left)", 0.0, 50.0, 1.0, 0.5)
-    with col_r:
-        st.subheader("Right Table Profile")
-        right_rows = st.number_input("Total Rows (Right)", min_value=1, value=500_000, step=50_000)
-        right_distinct = st.number_input("Distinct Join Keys (Right)", min_value=1, value=250_000, step=50_000)
-        right_nulls_pct = st.slider("NULL Key % (Right)", 0.0, 50.0, 0.5, 0.5)
+def _gh_headers():
+    h = {"Accept": "application/vnd.github+json"}
+    if gh_token:
+        h["Authorization"] = f"Bearer {gh_token}"
+    return h
 
-    join_type = st.selectbox("Join Type", ["LEFT JOIN", "INNER JOIN", "FULL OUTER JOIN"])
-    cost_per_million = st.number_input("Est. Warehouse Cost per 1M Output Rows ($)", min_value=0.01, value=0.50, step=0.10)
+# --- Read-Only Connector Tools for Gemini ---
+def get_github_workflow_runs(limit: int = 10) -> dict:
+    """Fetch the latest GitHub Actions workflow runs and statuses."""
+    url = f"https://api.github.com/repos/{repo}/actions/runs?per_page={limit}"
+    r = requests.get(url, headers=_gh_headers(), timeout=15)
+    if r.status_code != 200:
+        return {"error": f"GitHub API {r.status_code}: {r.text[:200]}"}
+    runs = r.json().get("workflow_runs", [])
+    return {
+        "repo": repo,
+        "runs": [
+            {
+                "id": run["id"],
+                "name": run["name"],
+                "status": run["status"],
+                "conclusion": run["conclusion"],
+                "branch": run["head_branch"],
+                "created_at": run["created_at"],
+                "url": run["html_url"],
+            }
+            for run in runs
+        ],
+    }
 
-    if st.button("Run Pre-Flight Estimate", type="primary"):
-        l_non_null = left_rows * (1 - left_nulls_pct / 100)
-        r_non_null = right_rows * (1 - right_nulls_pct / 100)
-        r_avg_dup = max(1.0, r_non_null / right_distinct)
+def get_github_failed_jobs(run_id: int) -> dict:
+    """Inspect step-level failure details for a specific GitHub Actions run ID."""
+    url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs"
+    r = requests.get(url, headers=_gh_headers(), timeout=15)
+    if r.status_code != 200:
+        return {"error": f"GitHub API {r.status_code}: {r.text[:200]}"}
+    return {
+        "run_id": run_id,
+        "jobs": [
+            {
+                "name": j["name"],
+                "conclusion": j["conclusion"],
+                "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"],
+            }
+            for j in r.json().get("jobs", [])
+        ],
+    }
 
-        matched_rows = l_non_null * r_avg_dup
-        if join_type == "LEFT JOIN":
-            est_output = int(matched_rows + (left_rows * left_nulls_pct / 100))
-        elif join_type == "INNER JOIN":
-            est_output = int(matched_rows)
+def read_universal_event_logs(limit: int = 30) -> dict:
+    """Read structured pipeline events logged via universal_alert.py from logs/pipeline_events.jsonl."""
+    if not os.path.exists(LOG_FILE):
+        return {"events": [], "note": "No events logged yet."}
+    with open(LOG_FILE, "r", encoding="utf-8") as f:
+        lines = [line.strip() for line in f if line.strip()]
+    events = [json.loads(line) for line in lines[-limit:]]
+    return {"total_returned": len(events), "events": events}
+
+# --- Main Tabs ---
+tab_chat, tab_logs, tab_alert = st.tabs(["🤖 AI Agent Chat", "📄 Universal Log Feed", "🚨 Test Alert Trigger"])
+
+with tab_logs:
+    st.subheader("Live Universal Event Feed (`logs/pipeline_events.jsonl`)")
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            data = [json.loads(line) for line in f if line.strip()]
+        if data:
+            df = pd.DataFrame(data).sort_values("timestamp", ascending=False)
+            st.dataframe(df, use_container_width=True, hide_index=True)
         else:
-            est_output = int(matched_rows + (left_rows * left_nulls_pct / 100) + (right_rows * right_nulls_pct / 100))
+            st.info("Log file exists but has no events yet.")
+    else:
+        st.info("No local events yet. Run `python universal_alert.py` or trigger a test alert in the next tab.")
 
-        multiplier = est_output / left_rows
-        est_cost = (est_output / 1_000_000) * cost_per_million
+    uploaded = st.file_uploader("Or upload any external log file (.log, .txt, .json, .csv)", type=["log", "txt", "json", "csv"])
+    if uploaded:
+        st.text_area("Uploaded Log Preview", uploaded.getvalue().decode("utf-8", errors="replace")[:5000], height=220)
 
-        if multiplier <= 1.05:
-            st.success("**SAFE (1:1 or N:1)** — No significant fan-out detected.")
-        elif multiplier <= 2.0:
-            st.warning(f"**WARNING (Moderate Fan-Out)** — Output is **{multiplier:.2f}x** larger than the left table.")
+with tab_alert:
+    st.subheader("Send a Test Alert to Your Webhook")
+    job_name = st.text_input("Job Name", value="nightly_dbt_build")
+    status = st.selectbox("Status", ["FAILURE", "ERROR", "WARNING", "SUCCESS"])
+    msg = st.text_area("Message / Error Details", value="Join explosion detected in stg_orders (row count jumped 8.4x).")
+    if st.button("Fire Webhook Alert", type="primary"):
+        if not webhook_url:
+            st.warning("Add a Discord or Slack Webhook URL in the sidebar first.")
         else:
-            st.error(f"**CRITICAL (Silent Join Explosion)** — Output explodes to **{multiplier:.2f}x** the left table!")
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Left Table Rows", f"{left_rows:,}")
-        m2.metric("Est. Output Rows", f"{est_output:,}", f"{multiplier:.2f}x")
-        m3.metric("Right Key Avg Multiplicity", f"{r_avg_dup:.2f}x")
-        m4.metric("Est. Compute Cost", f"${est_cost:,.2f}")
-
-        chart_df = pd.DataFrame(
-            {"Rows": [left_rows, est_output]},
-            index=["Left Input Rows", "Estimated Join Output"],
-        )
-        st.bar_chart(chart_df)
-
-        if r_avg_dup > 1.05:
-            st.subheader("Recommended SQL Fix (Deduplicate Right Table Before Joining)")
-            st.code(
-                """WITH right_dedup AS (
-    SELECT *,
-           ROW_NUMBER() OVER (PARTITION BY join_key ORDER BY updated_at DESC) AS rn
-    FROM right_table
-    WHERE join_key IS NOT NULL
-)
-SELECT l.*, r.*
-FROM left_table l
-LEFT JOIN right_dedup r
-  ON l.join_key = r.join_key
- AND r.rn = 1;""",
-                language="sql",
-            )
-else:
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Left CSV (e.g., orders)")
-        left_file = st.file_uploader("Upload Left CSV", type=["csv"], key="left")
-        left_text = left_file.getvalue().decode("utf-8") if left_file else st.text_area("Or edit sample Left CSV", SAMPLE_LEFT, height=160)
-    with col2:
-        st.subheader("Right CSV (e.g., customers)")
-        right_file = st.file_uploader("Upload Right CSV", type=["csv"], key="right")
-        right_text = right_file.getvalue().decode("utf-8") if right_file else st.text_area("Or edit sample Right CSV", SAMPLE_RIGHT, height=160)
-
-    join_key = st.text_input("Join Key Column Name", value="customer_id")
-    join_type_b = st.selectbox("Join Type", ["LEFT JOIN", "INNER JOIN"], key="jt_b")
-
-    if st.button("Simulate Join with DuckDB", type="primary"):
-        try:
-            con = duckdb.connect()
-            left_df = pd.read_csv(pd.io.common.StringIO(left_text))
-            right_df = pd.read_csv(pd.io.common.StringIO(right_text))
-
-            con.register("left_tbl", left_df)
-            con.register("right_tbl", right_df)
-
-            out_df = con.execute(f"""
-                SELECT l.*, r.*
-                FROM left_tbl l
-                {join_type_b} right_tbl r
-                  ON l.{join_key} = r.{join_key}
-            """).df()
-
-            dup_keys_df = con.execute(f"""
-                SELECT {join_key}, COUNT(*) AS duplicate_count
-                FROM right_tbl
-                GROUP BY {join_key}
-                HAVING COUNT(*) > 1
-                ORDER BY duplicate_count DESC
-                LIMIT 10
-            """).df()
-
-            ratio = len(out_df) / max(1, len(left_df))
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Left Rows", len(left_df))
-            m2.metric("Joined Output Rows", len(out_df), f"{ratio:.2f}x")
-            m3.metric("Offending Duplicate Keys (Right)", len(dup_keys_df))
-
-            if ratio > 1.0:
-                st.error(f"Join exploded by **{ratio:.2f}x** because the right table has duplicate `{join_key}` values.")
+            payload = {"content": f"🚨 **[{status}] {job_name}**\n{msg}"}
+            res = requests.post(webhook_url, json=payload, timeout=10)
+            if res.status_code in (200, 204):
+                st.success("Alert sent successfully!")
             else:
-                st.success("Safe join! Output row count did not exceed the left table.")
+                st.error(f"Webhook returned HTTP {res.status_code}: {res.text[:200]}")
 
-            if not dup_keys_df.empty:
-                st.subheader("Top Offending Duplicate Keys in Right Table")
-                st.dataframe(dup_keys_df, use_container_width=True, hide_index=True)
+with tab_chat:
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
 
-            st.subheader("Preview of Joined Output")
-            st.dataframe(out_df.head(50), use_container_width=True, hide_index=True)
-        except Exception as e:
-            st.error(f"Error running simulation: {e}")
+    for m in st.session_state.messages:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+
+    prompt = st.chat_input("Ask: 'Check my GitHub runs' or 'Any failures in my universal logs?'")
+    if prompt:
+        if not gemini_key:
+            st.error("Enter your Gemini API Key in the sidebar (or Streamlit Secrets).")
+            st.stop()
+
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        client = genai.Client(api_key=gemini_key)
+        with st.chat_message("assistant"):
+            with st.spinner("Checking connected sources..."):
+                response = client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=(
+                            "You are a concise Data Engineering Observability & Alert Agent. "
+                            "Use the read-only tools to inspect GitHub Actions runs, diagnose failed jobs, "
+                            "and read structured events from the universal event log. Always give exact "
+                            "timestamps, root causes, and concrete next steps."
+                        ),
+                        tools=[get_github_workflow_runs, get_github_failed_jobs, read_universal_event_logs],
+                    ),
+                )
+                answer = response.text or "No response generated."
+                st.markdown(answer)
+                st.session_state.messages.append({"role": "assistant", "content": answer})

@@ -9,10 +9,26 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Visit Streamlit App
+      - name: Ping Streamlit App
         run: |
           if [ -z "${{ vars.STREAMLIT_APP_URL }}" ]; then
             echo "STREAMLIT_APP_URL variable not set yet. Skipping."
             exit 0
           fi
-          curl -sS -o /dev/null -w "HTTP %{http_code}\n" "${{ vars.STREAMLIT_APP_URL }}"
+          HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" "${{ vars.STREAMLIT_APP_URL }}")
+          echo "HTTP $HTTP_CODE"
+          if [ "$HTTP_CODE" -ge 400 ]; then
+            exit 1
+          fi
+
+      - name: Send Failure Alert
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          if [ -n "$ALERT_WEBHOOK_URL" ]; then
+            curl -sS -H "Content-Type: application/json" \
+              -X POST \
+              -d '{"content": "🚨 Streamlit Watchman failed for ${{ github.repository }}! Check: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}' \
+              "$ALERT_WEBHOOK_URL"
+          fi
