@@ -239,21 +239,24 @@ if active["type"] == "GitHub Actions":
                 "jobs": jobs,
             }
             client = genai.Client(api_key=gemini_key)
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=f"Diagnose this failure:\n{json.dumps(payload, indent=2)}",
-                config=types.GenerateContentConfig(
-                    system_instruction=(
-                        "Respond strictly with three concise sections:\n"
-                        "1. **Where in the pipeline:**\n"
-                        "2. **Reason it failed:**\n"
-                        "3. **How to fix it:**\n"
-                        "No filler."
-                    )
-                ),
-            )
-            st.error(f"**{severity} ALERT** · `{latest['name']}`")
-            st.markdown(resp.text)
+            try:
+                resp = client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=f"Diagnose this failure:\n{json.dumps(payload, indent=2)}",
+                    config=types.GenerateContentConfig(
+                        system_instruction=(
+                            "Respond strictly with three concise sections:\n"
+                            "1. **Where in the pipeline:**\n"
+                            "2. **Reason it failed:**\n"
+                            "3. **How to fix it:**\n"
+                            "No filler."
+                        )
+                    ),
+                )
+                st.error(f"**{severity} ALERT** · `{latest['name']}`")
+                st.markdown(resp.text)
+            except Exception as e:
+                st.error(f"Gemini API error: {e}")
 
 # ==============================================================================
 # TYPE 2: EVENT / ERROR SIGNAL
