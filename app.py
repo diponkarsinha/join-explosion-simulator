@@ -1,171 +1,201 @@
 import json
 import os
-import pandas as pd
 import requests
 import streamlit as st
 from google import genai
 from google.genai import types
 
 st.set_page_config(
-    page_title="Universal Pipeline & Alert Agent",
+    page_title="Pipeline Issue & Cost Connector Agent",
     page_icon="🛰️",
     layout="wide",
 )
 
-st.title("Universal Pipeline, Log & Alert Agent")
-st.caption("Connect GitHub Actions, structured pipeline logs, and webhooks in one place. Powered by Gemini.")
+st.title("Pipeline Issue & Cost Connector Agent")
+st.caption("Select a connector. Get only the exact reason, pipeline location, and fix—or unused cost waste.")
 
-LOG_FILE = "logs/pipeline_events.jsonl"
-
-# --- Sidebar: Universal Connectors ---
+# --- Sidebar: Only API Key ---
 with st.sidebar:
-    st.header("1. AI & Repo Connectors")
+    st.header("AI Engine")
     gemini_key = st.text_input(
         "Gemini API Key",
         value=st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
         type="password",
     )
+
+# --- 1. Connector Selector (Dynamic Fields) ---
+connector = st.selectbox(
+    "Connector",
+    [
+        "🚨 High Alert — Pipeline Failed (GitHub Actions)",
+        "🚨 High Alert — Pipeline Failed (Event / Log Message)",
+        "💸 Cost Measure — Unused Tables & Waste (Snowflake)",
+    ],
+)
+
+st.divider()
+
+# ==============================================================================
+# CONNECTOR 1: GITHUB ACTIONS FAILURE
+# ==============================================================================
+if connector == "🚨 High Alert — Pipeline Failed (GitHub Actions)":
+    st.subheader("GitHub Actions Connector")
     repo = st.text_input("GitHub Repo (owner/repo)", value="diponkarsinha/join-explosion-simulator")
     gh_token = st.text_input(
-        "GitHub Token (optional)",
+        "GitHub Token (optional for private repos)",
         value=st.secrets.get("GITHUB_TOKEN", os.getenv("GITHUB_TOKEN", "")),
         type="password",
     )
+    severity = st.selectbox("Alert Level", ["HIGH", "CRITICAL", "MEDIUM"])
 
-    st.header("2. Alert Webhook (Optional)")
-    webhook_url = st.text_input(
-        "Discord / Slack Webhook URL",
-        value=st.secrets.get("ALERT_WEBHOOK_URL", os.getenv("ALERT_WEBHOOK_URL", "")),
-        type="password",
-    )
-
-def _gh_headers():
-    h = {"Accept": "application/vnd.github+json"}
-    if gh_token:
-        h["Authorization"] = f"Bearer {gh_token}"
-    return h
-
-# --- Read-Only Connector Tools for Gemini ---
-def get_github_workflow_runs(limit: int = 10) -> dict:
-    """Fetch the latest GitHub Actions workflow runs and statuses."""
-    url = f"https://api.github.com/repos/{repo}/actions/runs?per_page={limit}"
-    r = requests.get(url, headers=_gh_headers(), timeout=15)
-    if r.status_code != 200:
-        return {"error": f"GitHub API {r.status_code}: {r.text[:200]}"}
-    runs = r.json().get("workflow_runs", [])
-    return {
-        "repo": repo,
-        "runs": [
-            {
-                "id": run["id"],
-                "name": run["name"],
-                "status": run["status"],
-                "conclusion": run["conclusion"],
-                "branch": run["head_branch"],
-                "created_at": run["created_at"],
-                "url": run["html_url"],
-            }
-            for run in runs
-        ],
-    }
-
-def get_github_failed_jobs(run_id: int) -> dict:
-    """Inspect step-level failure details for a specific GitHub Actions run ID."""
-    url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs"
-    r = requests.get(url, headers=_gh_headers(), timeout=15)
-    if r.status_code != 200:
-        return {"error": f"GitHub API {r.status_code}: {r.text[:200]}"}
-    return {
-        "run_id": run_id,
-        "jobs": [
-            {
-                "name": j["name"],
-                "conclusion": j["conclusion"],
-                "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"],
-            }
-            for j in r.json().get("jobs", [])
-        ],
-    }
-
-def read_universal_event_logs(limit: int = 30) -> dict:
-    """Read structured pipeline events logged via universal_alert.py from logs/pipeline_events.jsonl."""
-    if not os.path.exists(LOG_FILE):
-        return {"events": [], "note": "No events logged yet."}
-    with open(LOG_FILE, "r", encoding="utf-8") as f:
-        lines = [line.strip() for line in f if line.strip()]
-    events = [json.loads(line) for line in lines[-limit:]]
-    return {"total_returned": len(events), "events": events}
-
-# --- Main Tabs ---
-tab_chat, tab_logs, tab_alert = st.tabs(["🤖 AI Agent Chat", "📄 Universal Log Feed", "🚨 Test Alert Trigger"])
-
-with tab_logs:
-    st.subheader("Live Universal Event Feed (`logs/pipeline_events.jsonl`)")
-    if os.path.exists(LOG_FILE):
-        with open(LOG_FILE, "r", encoding="utf-8") as f:
-            data = [json.loads(line) for line in f if line.strip()]
-        if data:
-            df = pd.DataFrame(data).sort_values("timestamp", ascending=False)
-            st.dataframe(df, use_container_width=True, hide_index=True)
-        else:
-            st.info("Log file exists but has no events yet.")
-    else:
-        st.info("No local events yet. Run `python universal_alert.py` or trigger a test alert in the next tab.")
-
-    uploaded = st.file_uploader("Or upload any external log file (.log, .txt, .json, .csv)", type=["log", "txt", "json", "csv"])
-    if uploaded:
-        st.text_area("Uploaded Log Preview", uploaded.getvalue().decode("utf-8", errors="replace")[:5000], height=220)
-
-with tab_alert:
-    st.subheader("Send a Test Alert to Your Webhook")
-    job_name = st.text_input("Job Name", value="nightly_dbt_build")
-    status = st.selectbox("Status", ["FAILURE", "ERROR", "WARNING", "SUCCESS"])
-    msg = st.text_area("Message / Error Details", value="Join explosion detected in stg_orders (row count jumped 8.4x).")
-    if st.button("Fire Webhook Alert", type="primary"):
-        if not webhook_url:
-            st.warning("Add a Discord or Slack Webhook URL in the sidebar first.")
-        else:
-            payload = {"content": f"🚨 **[{status}] {job_name}**\n{msg}"}
-            res = requests.post(webhook_url, json=payload, timeout=10)
-            if res.status_code in (200, 204):
-                st.success("Alert sent successfully!")
-            else:
-                st.error(f"Webhook returned HTTP {res.status_code}: {res.text[:200]}")
-
-with tab_chat:
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-
-    for m in st.session_state.messages:
-        with st.chat_message(m["role"]):
-            st.markdown(m["content"])
-
-    prompt = st.chat_input("Ask: 'Check my GitHub runs' or 'Any failures in my universal logs?'")
-    if prompt:
+    if st.button("Check Pipeline Failure", type="primary"):
         if not gemini_key:
-            st.error("Enter your Gemini API Key in the sidebar (or Streamlit Secrets).")
+            st.error("Enter your Gemini API Key in the sidebar first.")
             st.stop()
 
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+        headers = {"Accept": "application/vnd.github+json"}
+        if gh_token:
+            headers["Authorization"] = f"Bearer {gh_token}"
 
-        client = genai.Client(api_key=gemini_key)
-        with st.chat_message("assistant"):
-            with st.spinner("Checking connected sources..."):
-                response = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=(
-                            "You are a concise Data Engineering Observability & Alert Agent. "
-                            "Use the read-only tools to inspect GitHub Actions runs, diagnose failed jobs, "
-                            "and read structured events from the universal event log. Always give exact "
-                            "timestamps, root causes, and concrete next steps."
-                        ),
-                        tools=[get_github_workflow_runs, get_github_failed_jobs, read_universal_event_logs],
-                    ),
-                )
-                answer = response.text or "No response generated."
-                st.markdown(answer)
-                st.session_state.messages.append({"role": "assistant", "content": answer})
+        with st.spinner("Scanning GitHub Actions for failures..."):
+            runs_res = requests.get(
+                f"https://api.github.com/repos/{repo}/actions/runs?per_page=10",
+                headers=headers,
+                timeout=15,
+            )
+            if runs_res.status_code != 200:
+                st.error(f"GitHub API error ({runs_res.status_code}): {runs_res.text[:200]}")
+                st.stop()
+
+            runs = runs_res.json().get("workflow_runs", [])
+            failed = [r for r in runs if r.get("conclusion") == "failure"]
+
+            if not failed:
+                st.success("No failed pipeline runs found in the last 10 runs.")
+                st.stop()
+
+            latest_fail = failed[0]
+            jobs_res = requests.get(
+                f"https://api.github.com/repos/{repo}/actions/runs/{latest_fail['id']}/jobs",
+                headers=headers,
+                timeout=15,
+            )
+            job_details = []
+            if jobs_res.status_code == 200:
+                for j in jobs_res.json().get("jobs", []):
+                    bad_steps = [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"]
+                    job_details.append({"job": j["name"], "conclusion": j["conclusion"], "failed_steps": bad_steps})
+
+            context = {
+                "severity": severity,
+                "repo": repo,
+                "workflow_name": latest_fail["name"],
+                "branch": latest_fail["head_branch"],
+                "failed_at": latest_fail["created_at"],
+                "run_url": latest_fail["html_url"],
+                "job_details": job_details,
+            }
+
+            client = genai.Client(api_key=gemini_key)
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=f"Diagnose this failed pipeline run:\n{json.dumps(context, indent=2)}",
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        "Respond strictly with three concise sections:\n"
+                        "1. **Where in the pipeline:** (exact workflow, job, and step)\n"
+                        "2. **Reason it failed:** (clear root cause)\n"
+                        "3. **How to fix it:** (exact step-by-step fix)\n"
+                        "Do not add filler, tables, or extra fluff."
+                    )
+                ),
+            )
+            st.error(f"**[{severity} ALERT]** Failure detected in `{latest_fail['name']}`")
+            st.markdown(resp.text)
+
+# ==============================================================================
+# CONNECTOR 2: UNIVERSAL LOG / ALERT MESSAGE
+# ==============================================================================
+elif connector == "🚨 High Alert — Pipeline Failed (Event / Log Message)":
+    st.subheader("Pipeline Alert Connector")
+    col1, col2 = st.columns(2)
+    with col1:
+        pipeline_stage = st.text_input("Pipeline Stage / Tool", value="Bronze -> Silver (dbt / SQL)")
+    with col2:
+        alert_level = st.selectbox("Alert Level", ["HIGH", "CRITICAL", "MEDIUM"])
+
+    error_log = st.text_area(
+        "Paste Error Message / Alert Log",
+        placeholder="Example: SQL compilation error: Object 'RAW.ORDERS' does not exist or not authorized.",
+        height=160,
+    )
+
+    if st.button("Diagnose Alert", type="primary"):
+        if not gemini_key:
+            st.error("Enter your Gemini API Key in the sidebar first.")
+            st.stop()
+        if not error_log.strip():
+            st.warning("Paste an error message or alert log first.")
+            st.stop()
+
+        with st.spinner("Analyzing failure..."):
+            client = genai.Client(api_key=gemini_key)
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=f"Alert Level: {alert_level}\nStage: {pipeline_stage}\nError:\n{error_log}",
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        "Respond strictly with three concise sections:\n"
+                        "1. **Where in the pipeline:** (exact stage, object, or step)\n"
+                        "2. **Reason it failed:** (clear root cause)\n"
+                        "3. **How to fix it:** (exact fix or SQL/command)\n"
+                        "No filler, no CSV talk, no unnecessary intro."
+                    )
+                ),
+            )
+            st.error(f"**[{alert_level} ALERT]** Diagnosis for `{pipeline_stage}`")
+            st.markdown(resp.text)
+
+# ==============================================================================
+# CONNECTOR 3: COST MEASURE (UNUSED TABLES & WASTE)
+# ==============================================================================
+elif connector == "💸 Cost Measure — Unused Tables & Waste (Snowflake)":
+    st.subheader("Cost Measure Connector (Unused Tables & Idle Spend)")
+    col1, col2 = st.columns(2)
+    with col1:
+        unused_days = st.number_input("Unused Threshold (Days with No Queries)", min_value=7, value=30, step=7)
+        credit_price = st.number_input("Cost per Credit ($)", min_value=0.5, value=3.0, step=0.5)
+    with col2:
+        target_schema = st.text_input("Schema / Database to Scan (optional)", placeholder="ANALYTICS.GOLD")
+        storage_rate = st.number_input("Storage Cost per TB / Month ($)", min_value=1.0, value=23.0, step=1.0)
+
+    if st.button("Generate Cost-Cutting Check", type="primary"):
+        if not gemini_key:
+            st.error("Enter your Gemini API Key in the sidebar first.")
+            st.stop()
+
+        scope = f"schema/database `{target_schema}`" if target_schema else "all schemas"
+        prompt = (
+            f"We want to cut Snowflake cost in {scope}. "
+            f"Unused threshold: {unused_days} days. Credit price: ${credit_price}. "
+            f"Storage cost: ${storage_rate}/TB/month. "
+            "Give the exact SQL to find the most unused tables with their storage cost, "
+            "which warehouse/pipeline is wasting credits, and the exact safe cleanup SQL."
+        )
+
+        with st.spinner("Preparing cost audit & cleanup plan..."):
+            client = genai.Client(api_key=gemini_key)
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        "Respond strictly with three concise sections:\n"
+                        "1. **Where cost is leaking:** (what to check first)\n"
+                        "2. **Query to find unused tables & waste:** (clean, ready-to-run Snowflake SQL)\n"
+                        "3. **How to cut the cost:** (safe cleanup SQL like lowering retention / TRANSIENT / suspending idle warehouse)\n"
+                        "No filler, no CSV talk."
+                    )
+                ),
+            )
+            st.markdown(resp.text)
