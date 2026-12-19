@@ -1,0 +1,16 @@
+name: Silver Transform (SCHEMA DRIFT TEST)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  dbt_build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Source Freshness
+        run: echo "Source RAW.ORDERS updated 12 minutes ago."
+      - name: Run dbt model stg_orders
+        run: |
+          echo "ERROR: SQL compilation error: invalid identifier 'CUSTOMER_TIER' in model stg_orders.sql line 14."
+          echo "Expected column 'CUSTOMER_TIER' (VARCHAR) but upstream schema only contains ['ORDER_ID', 'CUSTOMER_ID', 'AMOUNT', 'TIER_CODE']."
+          exit 1
