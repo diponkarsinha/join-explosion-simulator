@@ -241,7 +241,7 @@ if active["type"] == "GitHub Actions":
             client = genai.Client(api_key=gemini_key)
             try:
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=f"Diagnose this failure:\n{json.dumps(payload, indent=2)}",
                     config=types.GenerateContentConfig(
                         system_instruction=(
@@ -286,7 +286,7 @@ elif active["type"] == "Event / Error Signal":
         with st.spinner("Analyzing signal..."):
             client = genai.Client(api_key=gemini_key)
             resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=f"Alert: {severity}\nStage: {stage}\nError:\n{error_log}",
                 config=types.GenerateContentConfig(
                     system_instruction=(
@@ -322,7 +322,7 @@ elif active["type"] == "Snowflake Cost Radar":
         with st.spinner("Generating cost-cutting plan..."):
             client = genai.Client(api_key=gemini_key)
             resp = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=(
                     f"Snowflake cost audit for {scope}. Unused threshold: {unused_days} days. "
                     f"Credit price: ${credit_price}. Storage: ${storage_rate}/TB/month. "
