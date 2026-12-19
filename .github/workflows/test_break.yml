@@ -1,0 +1,15 @@
+name: Nightly Data Load (TEST BREAK)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  transform_silver:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Extract Raw Orders
+        run: echo "Extracted 1,240,000 rows from ERP."
+      - name: Build Silver Orders Table
+        run: |
+          echo "ERROR: SQL compilation error - Duplicate key 'customer_id=C001' caused join fan-out (8.4x)."
+          exit 1
